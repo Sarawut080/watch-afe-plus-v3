@@ -3,6 +3,7 @@ package com.example.watchsepawv2.presentation
 import android.util.Log
 import androidx.health.services.client.PassiveListenerService
 import androidx.health.services.client.data.HealthEvent
+import com.example.watchsepawv2.data.PreferenceRepository
 
 class SamsungHealthEventService : PassiveListenerService() {
     companion object {
@@ -13,7 +14,7 @@ class SamsungHealthEventService : PassiveListenerService() {
         super.onHealthEventReceived(event)
         Log.i(TAG, "Samsung Health event received: ${event.type}")
         if (event.type == HealthEvent.Type.FALL_DETECTED &&
-            MyPreferenceData(this).getFallMode() == MyPreferenceData.FALL_MODE_SAMSUNG
+            PreferenceRepository(this).fallMode == PreferenceRepository.FALL_MODE_SAMSUNG
         ) {
             FallAlertNotifier.show(this)
         }

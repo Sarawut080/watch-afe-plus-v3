@@ -5,15 +5,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.widget.Button
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import com.example.watchsepawv2.R
+import com.example.watchsepawv2.data.PreferenceRepository
+import com.example.watchsepawv2.databinding.ActivityServiceSelectionBinding
+import com.example.watchsepawv2.domain.PermissionPlan
+import com.example.watchsepawv2.service.BackgroundService
 
 class ServiceSelectionActivity : ComponentActivity() {
+    private lateinit var prefs: PreferenceRepository
+
     private val activityRecognitionPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -29,24 +32,21 @@ class ServiceSelectionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_service_selection)
+        prefs = PreferenceRepository(this)
+        val binding = ActivityServiceSelectionBinding.inflate(layoutInflater)
+        setContentView(binding.root)
 
-        val btnAfePlus = findViewById<Button>(R.id.btnAfePlus)
-        val btnHealthServices = findViewById<Button>(R.id.btnHealthServices)
-
-        btnAfePlus.setOnClickListener {
-            MyPreferenceData(this).setFallMode(MyPreferenceData.FALL_MODE_CUSTOM)
+        binding.btnAfePlus.setOnClickListener {
+            prefs.selectFallMode(PreferenceRepository.FALL_MODE_CUSTOM)
             SamsungHealthEventManager.unregister(this)
-            notifyBackgroundServiceFallModeChanged()
+            notifyServiceFallModeChanged()
             navigateToMain()
         }
 
-        btnHealthServices.setOnClickListener {
+        binding.btnHealthServices.setOnClickListener {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
-                ActivityCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.ACTIVITY_RECOGNITION
-                ) == PackageManager.PERMISSION_GRANTED
+                ActivityCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) ==
+                PackageManager.PERMISSION_GRANTED
             ) {
                 selectSamsungHealthServices()
             } else {
@@ -56,26 +56,24 @@ class ServiceSelectionActivity : ComponentActivity() {
     }
 
     private fun selectSamsungHealthServices() {
-        MyPreferenceData(this).setFallMode(MyPreferenceData.FALL_MODE_SAMSUNG)
+        prefs.selectFallMode(PreferenceRepository.FALL_MODE_SAMSUNG)
         SamsungHealthEventManager.register(this)
-        notifyBackgroundServiceFallModeChanged()
+        notifyServiceFallModeChanged()
         navigateToMain()
     }
 
-    private fun notifyBackgroundServiceFallModeChanged() {
-        val serviceIntent = Intent(this, BackgroundService::class.java).apply {
-            action = BackgroundService.ACTION_SET_FALL_MODE
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(this, serviceIntent)
-        } else {
-            startService(serviceIntent)
+    /** แจ้ง Service เฉพาะเมื่อมีสิทธิ์พอเริ่มได้ (มิฉะนั้นหน้าหลักจะเริ่มให้หลังขอสิทธิ์) */
+    private fun notifyServiceFallModeChanged() {
+        val granted = PermissionPlan.REQUIRED_FOR_SERVICE.filter {
+            ActivityCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }.toSet()
+        if (PermissionPlan.canStartService(granted)) {
+            BackgroundService.start(this, BackgroundService.ACTION_SET_FALL_MODE)
         }
     }
 
     private fun navigateToMain() {
-        val intent = Intent(this, standbymain::class.java)
-        startActivity(intent)
+        startActivity(Intent(this, StandbyMainActivity::class.java))
         finish()
     }
 }

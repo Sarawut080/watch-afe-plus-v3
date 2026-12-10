@@ -11,11 +11,14 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
+import com.example.watchsepawv2.data.FallSession
+import com.example.watchsepawv2.service.FallActionReceiver
 
 object FallAlertNotifier {
     private const val FALL_ALERT_CHANNEL_ID = "FALL_ALERT_CHANNEL"
 
     fun show(context: Context) {
+        FallSession.begin()
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val vibratePattern = longArrayOf(0, 600, 250, 600, 250, 800)
 
@@ -71,13 +74,13 @@ object FallAlertNotifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val okAction = NotificationCompat.Action.Builder(0, "OK", okPI).build()
-        val notOkAction = NotificationCompat.Action.Builder(0, "Not OK", notOkPI).build()
+        val okAction = NotificationCompat.Action.Builder(0, "โอเค", okPI).build()
+        val notOkAction = NotificationCompat.Action.Builder(0, "ไม่โอเค", notOkPI).build()
 
         val builder = NotificationCompat.Builder(context, FALL_ALERT_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("Fall detected")
-            .setContentText("Tap to confirm you are safe")
+            .setContentTitle("พบการล้ม")
+            .setContentText("แตะเพื่อยืนยันความปลอดภัย")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

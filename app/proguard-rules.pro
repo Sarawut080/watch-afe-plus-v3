@@ -1,21 +1,14 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+﻿# Samsung Health Sensor SDK (.aar) — เรียกผ่าน reflection/AIDL ภายใน
+-keep class com.samsung.android.service.health.tracking.** { *; }
+-dontwarn com.samsung.android.service.health.tracking.**
+# TensorFlow Lite
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
+# Manifest components (กัน R8 ตัด/เปลี่ยนชื่อ)
+-keep class com.example.watchsepawv2.service.** { *; }
+-keep class com.example.watchsepawv2.presentation.** { *; }
+# OkHttp / Okio
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjdk.**

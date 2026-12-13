@@ -31,14 +31,17 @@ class AlertAudioManager(context: Context) {
                 0
             )
             release()
-            player = MediaPlayer.create(appContext, resId)?.apply {
+            val afd = appContext.resources.openRawResourceFd(resId) ?: return
+            player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .setUsage(AudioAttributes.USAGE_ALARM)
                         .build()
                 )
+                afd.use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
                 setOnCompletionListener { release() }
+                prepare()
                 start()
             }
         } catch (e: Exception) {

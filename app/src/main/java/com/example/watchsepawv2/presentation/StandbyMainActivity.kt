@@ -22,6 +22,8 @@ import com.example.watchsepawv2.data.PreferenceRepository
 import com.example.watchsepawv2.data.TelemetryRepository
 import com.example.watchsepawv2.data.TelemetryState
 import com.example.watchsepawv2.databinding.StandbymainBinding
+import android.graphics.Color
+import com.example.watchsepawv2.domain.AfeControlState
 import com.example.watchsepawv2.domain.PermissionPlan
 import com.example.watchsepawv2.service.BackgroundService
 import kotlinx.coroutines.flow.collect
@@ -74,8 +76,19 @@ class StandbyMainActivity : FragmentActivity(), AmbientModeSupport.AmbientCallba
 
     @SuppressLint("SetTextI18n")
     private fun render(s: TelemetryState) {
-        binding.txtHeartRate.text = s.heartRateBpm?.toString() ?: "--"
-        binding.txtTemperature.text = s.skinTempC?.let { "%.1f°C".format(it) } ?: "--"
+        val outOfZone = s.afeState == AfeControlState.STATE_3_ALERT
+        if (outOfZone) {
+            val alertColor = Color.parseColor("#FF8A80")
+            binding.txtHeartRate.text = "นอกเขต"
+            binding.txtHeartRate.setTextColor(alertColor)
+            binding.txtTemperature.text = "นอกเขต"
+            binding.txtTemperature.setTextColor(alertColor)
+        } else {
+            binding.txtHeartRate.setTextColor(Color.WHITE)
+            binding.txtTemperature.setTextColor(Color.WHITE)
+            binding.txtHeartRate.text = s.heartRateBpm?.toString() ?: "กำลังวัด..."
+            binding.txtTemperature.text = s.skinTempC?.let { "%.1f°C".format(it) } ?: "กำลังวัด..."
+        }
         binding.txtBattery.text = s.batteryPercent?.let { "$it%" } ?: "--%"
     }
 

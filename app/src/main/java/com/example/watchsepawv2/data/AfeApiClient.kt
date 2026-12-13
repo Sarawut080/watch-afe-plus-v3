@@ -1,7 +1,9 @@
 package com.example.watchsepawv2.data
 
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -68,15 +70,18 @@ object AfeApiClient {
     }
 
     /** @return HTTP status code หรือ -1 เมื่อเชื่อมต่อไม่ได้ (ไม่ throw) */
-    private suspend fun execute(request: Request): Int = try {
-        awaitResponse(request).use { it.code }
-    } catch (e: IOException) {
-        Log.w(TAG, "${request.url.encodedPath} failed: ${e.message}")
-        -1
+    private suspend fun execute(request: Request): Int = withContext(Dispatchers.IO) {
+        try {
+            awaitResponse(request).use { it.code }
+        } catch (e: IOException) {
+            Log.w(TAG, "${request.url.encodedPath} failed: ${e.message}")
+            -1
+        }
     }
 
-    private suspend fun executeForBody(request: Request): String =
+    private suspend fun executeForBody(request: Request): String = withContext(Dispatchers.IO) {
         awaitResponse(request).use { it.body?.string().orEmpty() }
+    }
 
     private suspend fun awaitResponse(request: Request): Response =
         suspendCancellableCoroutine { cont ->

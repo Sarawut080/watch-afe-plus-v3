@@ -67,6 +67,8 @@ class StandbyMainActivity : FragmentActivity(), AmbientModeSupport.AmbientCallba
 
     override fun onStart() {
         super.onStart()
+        // ดึงค่า Safe Zone ล่าสุดจากเซิร์ฟเวอร์ทันทีที่เปิดแอป (มี cooldown 15 วินาทีใน Service)
+        startOrNotifyService(BackgroundService.ACTION_SYNC_CONFIG)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 TelemetryRepository.state.collect { render(it) }

@@ -2,6 +2,8 @@ package com.example.watchsepawv2.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.watchsepawv2.domain.ConfigSyncPolicy
+import com.example.watchsepawv2.domain.SafeZoneConfig
 
 /**
  * เก็บค่าตั้งค่าผู้ใช้ — คงชื่อไฟล์/คีย์เดิมทุกตัวเพื่อให้ข้อมูลผู้ใช้เดิมไม่หาย
@@ -67,6 +69,29 @@ class PreferenceRepository(context: Context) {
     val safeZoneLong: Double get() = (prefs.getString(KEY_LONG, "0.0") ?: "0.0").toDoubleOrNull() ?: 0.0
     val radius1: Double get() = (prefs.getString(KEY_R1, "0.0") ?: "0.0").toDoubleOrNull() ?: 0.0
     val radius2: Double get() = (prefs.getString(KEY_R2, "0.0") ?: "0.0").toDoubleOrNull() ?: 0.0
+
+    fun currentSafeZoneConfig(): SafeZoneConfig =
+        SafeZoneConfig(safeZoneLat, safeZoneLong, radius1, radius2, takecareId)
+
+    /** อัปเดตเฉพาะเมื่อค่าเปลี่ยนจริง เพื่อลดการเขียน Disk */
+    fun updateSafeZone(session: LoginSession): Boolean {
+        val next = SafeZoneConfig(
+            lat = session.safeZoneLat.toDoubleOrNull() ?: 0.0,
+            lon = session.safeZoneLong.toDoubleOrNull() ?: 0.0,
+            r1 = session.r1.toDoubleOrNull() ?: 0.0,
+            r2 = session.r2.toDoubleOrNull() ?: 0.0,
+            takecareId = session.takecareId
+        )
+        if (!ConfigSyncPolicy.hasChanged(currentSafeZoneConfig(), next)) return false
+        prefs.edit()
+            .putString(KEY_LAT, session.safeZoneLat)
+            .putString(KEY_LONG, session.safeZoneLong)
+            .putString(KEY_R1, session.r1)
+            .putString(KEY_R2, session.r2)
+            .putString(KEY_TAKECARE_ID, session.takecareId)
+            .apply()
+        return true
+    }
 
     // ---- Fall mode ----
     val fallMode: Int get() = prefs.getInt(KEY_FALL_MODE, FALL_MODE_CUSTOM)

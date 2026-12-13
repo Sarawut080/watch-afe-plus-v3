@@ -17,10 +17,12 @@ import androidx.core.content.ContextCompat
 import com.example.watchsepawv2.data.AfeApiClient
 import com.example.watchsepawv2.data.AlertAudioManager
 import com.example.watchsepawv2.data.ApiPayloads
+import com.example.watchsepawv2.data.LoginResponseParser
 import com.example.watchsepawv2.data.PreferenceRepository
 import com.example.watchsepawv2.data.TelemetryRepository
 import com.example.watchsepawv2.domain.AfeControlState
 import com.example.watchsepawv2.domain.AfeStateController
+import com.example.watchsepawv2.domain.ConfigSyncPolicy
 import com.example.watchsepawv2.domain.DistanceCalculator
 import com.example.watchsepawv2.domain.FallEvent
 import com.example.watchsepawv2.domain.LatTriggerBuffer
@@ -50,6 +52,7 @@ class BackgroundService : Service() {
     companion object {
         const val ACTION_SET_FALL_MODE = "ACTION_SET_FALL_MODE"
         const val ACTION_PERMISSIONS_UPDATED = "ACTION_PERMISSIONS_UPDATED"
+        const val ACTION_SYNC_CONFIG = "ACTION_SYNC_CONFIG"
         private const val TAG = "BackgroundService"
         private const val CHANNEL_ID = "GPS_Tracking_Channel"
         private const val NOTIFICATION_ID = 1
@@ -80,6 +83,8 @@ class BackgroundService : Service() {
     private var vitalsEnabled = false
     private var firstLocationSent = false
     private var lastLocationSentMs = 0L
+    private var lastConfigSyncMs = 0L
+    private var isSyncingConfig = false
     private var created = false
 
     override fun onCreate() {
@@ -106,6 +111,7 @@ class BackgroundService : Service() {
         imu.start()
         startPermittedSensors()
         reevaluate()
+        syncSafeZoneIfDue(force = true)
         startSyncLoop()
     }
 
@@ -117,6 +123,7 @@ class BackgroundService : Service() {
                 startPermittedSensors()
                 reevaluate()
             }
+            ACTION_SYNC_CONFIG -> syncSafeZoneIfDue(force = true)
         }
         return START_STICKY
     }
@@ -253,6 +260,44 @@ class BackgroundService : Service() {
         scope.launch { AfeApiClient.sendFall(payload) }
     }
 
+    private fun syncSafeZoneIfDue(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (isSyncingConfig || !prefs.isLoggedIn) return
+        if (!ConfigSyncPolicy.shouldSync(now, lastConfigSyncMs, force)) return
+
+        val uId = prefs.userId
+        val uPin = prefs.userPin
+        if (uId == "0") return
+
+        isSyncingConfig = true
+        lastConfigSyncMs = now
+        scope.launch {
+            try {
+                AfeApiClient.login(uId, uPin).onSuccess { json ->
+                    val parsed = LoginResponseParser.parse(json, uId, uPin)
+                    val session = parsed.session
+                    if (parsed.success && session != null && prefs.updateSafeZone(session)) {
+                        Log.i(TAG, "SafeZone updated from server: r1=${prefs.radius1}, r2=${prefs.radius2}")
+                        val s = TelemetryRepository.state.value
+                        val lat = s.latitude
+                        val lon = s.longitude
+                        if (lat != null && lon != null) {
+                            val distance = DistanceCalculator.metersBetween(
+                                lat, lon, prefs.safeZoneLat, prefs.safeZoneLong
+                            )
+                            TelemetryRepository.update { it.copy(distanceMeters = distance) }
+                        }
+                        reevaluate()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "SafeZone sync failed: ${e.message}")
+            } finally {
+                isSyncingConfig = false
+            }
+        }
+    }
+
     // ---------------- periodic sync (ลูปเดียว ยกเลิกใน onDestroy) ----------------
     private fun startSyncLoop() {
         if (syncJob?.isActive == true) return
@@ -277,6 +322,9 @@ class BackgroundService : Service() {
         // เผื่อสิทธิ์เพิ่งได้รับ / เซ็นเซอร์ลงทะเบียนไม่สำเร็จรอบก่อน
         if (vitalsEnabled && !heartRateTracker.isListening) heartRateTracker.start()
         if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.start()
+
+        // ดึงค่า Safe Zone ใหม่จากเซิร์ฟเวอร์อัตโนมัติทุก 60 วินาที
+        syncSafeZoneIfDue(force = false)
 
         val s = TelemetryRepository.state.value
         val state = afe.currentState

@@ -75,10 +75,20 @@ class LocationTracker(
         if (started) applyUpdates()
     }
 
-    /** ขอพิกัดแม่นยำสูงแบบ Best-of-Window 10 วินาที (เมื่อ LAT ขยับ หรือรอยืนยันออกนอกเขต) */
+    /** ขอพิกัดแม่นยำสูงแบบ Best-of-Window 20 วินาที (เมื่อ LAT ขยับ หรือรอยืนยันออกนอกเขต) */
     fun fetchOnce() {
         if (!hasPermission()) return
         startBurst()
+    }
+
+    /** ให้แน่ใจว่ากำลังติดตามพิกัดอยู่ (retry burst อัตโนมัติหากรอบก่อนยังไม่เคยได้ fix) */
+    fun ensureTracking() {
+        if (!hasPermission()) return
+        if (!started) {
+            start()
+        } else if (!hasFix && burstCallback == null && callback == null) {
+            startBurst()
+        }
     }
 
     private fun applyUpdates() {
@@ -102,7 +112,9 @@ class LocationTracker(
 
         val cb = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { deliverFiltered(it.toSample()) }
+                for (loc in result.locations) {
+                    deliverFiltered(loc.toSample())
+                }
             }
         }
         callback = cb
@@ -118,17 +130,18 @@ class LocationTracker(
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, BURST_INTERVAL_MS)
             .setMinUpdateIntervalMillis(BURST_MIN_INTERVAL_MS)
             .setGranularity(Granularity.GRANULARITY_FINE)
-            .setWaitForAccurateLocation(true)
             .setDurationMillis(BURST_WINDOW_MS)
             .build()
 
         val cb = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                val loc = result.lastLocation ?: return
-                val sample = loc.toSample()
-                if (burstWindow.offer(sample)) {
-                    Log.d(TAG, "burst excellent fix acc=${sample.accuracyMeters}m -> early stop")
-                    finishBurst()
+                for (loc in result.locations) {
+                    val sample = loc.toSample()
+                    if (burstWindow.offer(sample)) {
+                        Log.d(TAG, "burst excellent fix acc=${sample.accuracyMeters}m -> early stop")
+                        finishBurst()
+                        return
+                    }
                 }
             }
         }
@@ -145,14 +158,20 @@ class LocationTracker(
         burstCallback = null
         val best = burstWindow.consumeBest()
         if (best != null) {
-            deliverFiltered(best)
+            val isFallback = best.accuracyMeters > LocationFilter.MAX_ACCURACY_METERS
+            val bypassJump = best.accuracyMeters <= 25f
+            deliverFiltered(best, allowFallback = isFallback, bypassJumpCheck = bypassJump)
         } else {
-            Log.d(TAG, "burst finished without usable fix (acc <= ${LocationFilter.MAX_ACCURACY_METERS}m)")
+            Log.d(TAG, "burst finished without usable fix (acc <= ${LocationFilter.MAX_FALLBACK_ACCURACY_METERS}m)")
         }
     }
 
-    private fun deliverFiltered(sample: RawLocationSample) {
-        val filtered = filter.process(sample)
+    private fun deliverFiltered(
+        sample: RawLocationSample,
+        allowFallback: Boolean = false,
+        bypassJumpCheck: Boolean = false
+    ) {
+        val filtered = filter.process(sample, allowFallback = allowFallback, bypassJumpCheck = bypassJumpCheck)
         if (filtered == null) {
             Log.d(TAG, "dropped location acc=${sample.accuracyMeters}m")
             return
@@ -192,6 +211,6 @@ class LocationTracker(
         const val TAG = "LocationTracker"
         const val BURST_INTERVAL_MS = 1_500L
         const val BURST_MIN_INTERVAL_MS = 1_000L
-        const val BURST_WINDOW_MS = 10_000L
+        const val BURST_WINDOW_MS = 20_000L
     }
 }

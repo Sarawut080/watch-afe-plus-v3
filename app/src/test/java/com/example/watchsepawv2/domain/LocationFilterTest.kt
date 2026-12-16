@@ -79,8 +79,8 @@ class LocationFilterTest {
     @Test
     fun `BestLocationWindow retains sharpest sample and triggers early stop on excellent fix`() {
         val window = BestLocationWindow()
-        // Coarse sample ignored
-        assertThat(window.offer(RawLocationSample(13.7500, 100.5000, 50f, 1_000L))).isFalse()
+        // Coarse sample beyond fallback limit ignored
+        assertThat(window.offer(RawLocationSample(13.7500, 100.5000, 120f, 1_000L))).isFalse()
         assertThat(window.consumeBest()).isNull()
 
         // 25m then 18m -> retains 18m, no early stop yet
@@ -113,5 +113,43 @@ class LocationFilterTest {
         // ก้าวถัดไปที่ 13.7506 ด้วย acc=20m ต้องขยับตามไปอย่างน้อย 35% (ไม่โดนดึงกลับ 85%)
         val step5 = filter.process(RawLocationSample(13.7506, 100.5000, 20f, t + 3_000L))!!
         assertThat(step5.latitude).isGreaterThan(13.75035)
+    }
+
+    @Test
+    fun `rejects out-of-order older timestamp and allows small clock skew in lastLocation`() {
+        val filter = LocationFilter()
+        assertThat(filter.process(RawLocationSample(13.7500, 100.5000, 10f, 20_000L))).isNotNull()
+        assertThat(filter.process(RawLocationSample(13.7510, 100.5000, 10f, 15_000L))).isNull()
+
+        val now = 200_000L
+        assertThat(filter.isUsableLastLocation(RawLocationSample(13.75, 100.5, 15f, now + 5_000L), now)).isTrue()
+        assertThat(filter.isUsableLastLocation(RawLocationSample(13.75, 100.5, 15f, now + 35_000L), now)).isFalse()
+    }
+
+    @Test
+    fun `BestLocationWindow returns indoor fallback only when no primary fix exists`() {
+        val window = BestLocationWindow()
+        assertThat(window.offer(RawLocationSample(13.7500, 100.5000, 65f, 1_000L))).isFalse()
+        val fallback = window.consumeBest()
+        assertThat(fallback).isNotNull()
+        assertThat(fallback!!.accuracyMeters).isEqualTo(65f)
+
+        assertThat(window.offer(RawLocationSample(13.7500, 100.5000, 70f, 2_000L))).isFalse()
+        assertThat(window.offer(RawLocationSample(13.7501, 100.5000, 32f, 3_000L))).isFalse()
+        val primary = window.consumeBest()
+        assertThat(primary).isNotNull()
+        assertThat(primary!!.accuracyMeters).isEqualTo(32f)
+    }
+
+    @Test
+    fun `bypassJumpCheck accepts single sharp burst fix without pendingJump`() {
+        val filter = LocationFilter()
+        assertThat(filter.process(RawLocationSample(13.7500, 100.5000, 10f, 10_000L))).isNotNull()
+        val jumped = filter.process(
+            RawLocationSample(13.7550, 100.5000, 15f, 15_000L),
+            bypassJumpCheck = true
+        )
+        assertThat(jumped).isNotNull()
+        assertThat(jumped!!.latitude).isWithin(1e-6).of(13.7550)
     }
 }

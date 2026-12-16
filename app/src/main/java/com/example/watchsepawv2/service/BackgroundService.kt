@@ -93,6 +93,8 @@ class BackgroundService : Service() {
     private var locationDirty = false
     private var isSendingLocation = false
     @Volatile private var forceLocationUpload = false
+    @Volatile private var pendingFreshBurstUpload = false
+    @Volatile private var locationVersion = 0L
     @Volatile private var isCheckingLocationRequest = false
     private val onDemandLocationPolicy = OnDemandLocationPolicy()
     private var lastConfigSyncMs = 0L
@@ -189,7 +191,7 @@ class BackgroundService : Service() {
         ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     private fun startPermittedSensors() {
-        if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.start()
+        if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.ensureTracking()
         if (vitalsEnabled) startVitals()
     }
 
@@ -218,12 +220,18 @@ class BackgroundService : Service() {
         ) {
             locationDirty = true
         }
+        locationVersion++
+        if (pendingFreshBurstUpload) {
+            forceLocationUpload = true
+            pendingFreshBurstUpload = false
+        }
         val distance = DistanceCalculator.metersBetween(lat, lon, prefs.safeZoneLat, prefs.safeZoneLong)
         prefs.saveLastLocation(lat, lon)
         TelemetryRepository.update {
             it.copy(latitude = lat, longitude = lon, distanceMeters = distance)
         }
         reevaluate()
+        uploadLocationIfNeeded(System.currentTimeMillis())
     }
 
     private fun reevaluate() {
@@ -301,6 +309,7 @@ class BackgroundService : Service() {
 
     private fun triggerImmediateLocationSync(reason: String) {
         Log.i(TAG, "Immediate location sync triggered: $reason")
+        pendingFreshBurstUpload = true
         forceLocationUpload = true
         locationTracker.fetchOnce()
         uploadLocationIfNeeded(System.currentTimeMillis())
@@ -371,7 +380,7 @@ class BackgroundService : Service() {
             skinTracker.onPermissionsUpdated()
             skinTracker.flushIfDue(force = false, nowMs = now)
         }
-        if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.start()
+        if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.ensureTracking()
 
         // ดึงค่า Safe Zone ใหม่จากเซิร์ฟเวอร์อัตโนมัติทุก 60 วินาที
         syncSafeZoneIfDue(force = false)
@@ -419,6 +428,8 @@ class BackgroundService : Service() {
         val state = afe.currentState
         val userId = prefs.userId
         val takecare = prefs.takecareId
+        if (!prefs.isLoggedIn || userId == "0" || takecare == "0") return
+
         val force = forceLocationUpload
         val last = if (force) prefs.lastLocation() else null
         val lat = s.latitude ?: last?.first
@@ -438,20 +449,23 @@ class BackgroundService : Service() {
             )
         ) {
             isSendingLocation = true
+            val sentVersion = locationVersion
             val payload = ApiPayloads.location(
                 userId, takecare, distance, lat, lon, battery, s.safeZoneStatus
             )
             scope.launch {
                 try {
                     val code = AfeApiClient.sendLocation(payload)
-                    Log.d(TAG, "location uploaded code=$code force=$force")
+                    Log.d(TAG, "location uploaded code=$code force=$force version=$sentVersion")
                     if (code in 200..299) {
                         firstLocationSent = true
                         lastLocationSentMs = System.currentTimeMillis()
                         lastSentLat = lat
                         lastSentLon = lon
-                        locationDirty = false
-                        forceLocationUpload = false
+                        if (sentVersion == locationVersion) {
+                            locationDirty = false
+                            forceLocationUpload = false
+                        }
                     }
                 } finally {
                     isSendingLocation = false

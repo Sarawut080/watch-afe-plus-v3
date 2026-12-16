@@ -56,7 +56,8 @@ object AfeApiClient {
             val requested = json.optBoolean("requested", false)
             val requestedAt = if (json.isNull("requestedAt")) null else json.optLong("requestedAt")
             LocationRequestStatus(requested = requested, requestedAt = requestedAt)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "checkLocationRequest failed: ${e.message}")
             LocationRequestStatus(requested = false, requestedAt = null)
         }
     }

@@ -36,6 +36,7 @@ class FallActionReceiver : BroadcastReceiver() {
         // ปิดแจ้งเตือน และสั่งปิดหน้า HelpActivity (ไม่ให้นับถอยหลังแล้วส่งซ้ำ)
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
         context.sendBroadcast(Intent(FallSession.ACTION_FALL_HANDLED).setPackage(context.packageName))
+        BackgroundService.start(context, BackgroundService.ACTION_INCIDENT_LOCATION_SYNC)
 
         val imu = TelemetryRepository.latestImu
         val state = TelemetryRepository.state.value

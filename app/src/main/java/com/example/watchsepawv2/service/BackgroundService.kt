@@ -26,6 +26,7 @@ import com.example.watchsepawv2.domain.ConfigSyncPolicy
 import com.example.watchsepawv2.domain.DistanceCalculator
 import com.example.watchsepawv2.domain.FallEvent
 import com.example.watchsepawv2.domain.LatTriggerBuffer
+import com.example.watchsepawv2.domain.OnDemandLocationPolicy
 import com.example.watchsepawv2.domain.PermissionPlan
 import com.example.watchsepawv2.domain.UploadPolicy
 import com.example.watchsepawv2.presentation.FallAlertNotifier
@@ -53,12 +54,16 @@ class BackgroundService : Service() {
         const val ACTION_SET_FALL_MODE = "ACTION_SET_FALL_MODE"
         const val ACTION_PERMISSIONS_UPDATED = "ACTION_PERMISSIONS_UPDATED"
         const val ACTION_SYNC_CONFIG = "ACTION_SYNC_CONFIG"
+        const val ACTION_UI_FOREGROUND = "ACTION_UI_FOREGROUND"
+        const val ACTION_UI_BACKGROUND = "ACTION_UI_BACKGROUND"
+        const val ACTION_INCIDENT_LOCATION_SYNC = "ACTION_INCIDENT_LOCATION_SYNC"
         private const val TAG = "BackgroundService"
         private const val CHANNEL_ID = "GPS_Tracking_Channel"
         private const val NOTIFICATION_ID = 1
         private const val SYNC_INTERVAL_MS = 10_000L
         private const val GPS_STATE_2_INTERVAL_MS = 3 * 60 * 1000L
         private const val GPS_STATE_3_INTERVAL_MS = 3 * 1000L
+        private const val MIN_LOCATION_CHANGE_METERS = 3
 
         fun start(context: Context, action: String? = null) {
             val intent = Intent(context, BackgroundService::class.java).apply { this.action = action }
@@ -78,11 +83,18 @@ class BackgroundService : Service() {
     private lateinit var imu: ImuSensorManager
     private var latEngine: LatInferenceEngine? = null
 
-    private val afe = AfeStateController()
+    private val afe = AfeStateController(outOfAreaConfirmCount = 2)
     private val latTrigger = LatTriggerBuffer()
     private var vitalsEnabled = false
     private var firstLocationSent = false
     private var lastLocationSentMs = 0L
+    private var lastSentLat: Double? = null
+    private var lastSentLon: Double? = null
+    private var locationDirty = false
+    private var isSendingLocation = false
+    @Volatile private var forceLocationUpload = false
+    @Volatile private var isCheckingLocationRequest = false
+    private val onDemandLocationPolicy = OnDemandLocationPolicy()
     private var lastConfigSyncMs = 0L
     private var isSyncingConfig = false
     private var created = false
@@ -97,7 +109,14 @@ class BackgroundService : Service() {
         audio = AlertAudioManager(this)
         locationTracker = LocationTracker(this) { lat, lon -> onLocation(lat, lon) }
         heartRateTracker = HeartRateTracker(this, prefs)
-        skinTracker = SkinTemperatureTracker(this, prefs)
+        skinTracker = SkinTemperatureTracker(this, prefs) { reading ->
+            if (UploadPolicy.shouldSendVitals(afe.currentState)) {
+                val payload = ApiPayloads.temperature(
+                    prefs.userId, prefs.takecareId, reading.celsius, reading.status
+                )
+                scope.launch { AfeApiClient.sendTemperature(payload) }
+            }
+        }
         latEngine = try {
             LatInferenceEngine(this)
         } catch (e: Exception) {
@@ -120,10 +139,17 @@ class BackgroundService : Service() {
         when (intent?.action) {
             ACTION_SET_FALL_MODE -> applyFallMode()
             ACTION_PERMISSIONS_UPDATED -> {
+                skinTracker.onPermissionsUpdated()
                 startPermittedSensors()
                 reevaluate()
             }
             ACTION_SYNC_CONFIG -> syncSafeZoneIfDue(force = true)
+            ACTION_UI_FOREGROUND -> {
+                skinTracker.setUiInForeground(true)
+                syncSafeZoneIfDue(force = true)
+            }
+            ACTION_UI_BACKGROUND -> skinTracker.setUiInForeground(false)
+            ACTION_INCIDENT_LOCATION_SYNC -> triggerImmediateLocationSync("incident")
         }
         return START_STICKY
     }
@@ -185,6 +211,13 @@ class BackgroundService : Service() {
     // ---------------- AFE logic ----------------
     private fun onLocation(lat: Double, lon: Double) {
         if (lat == 0.0 && lon == 0.0) return
+        val prevLat = lastSentLat
+        val prevLon = lastSentLon
+        if (prevLat == null || prevLon == null ||
+            DistanceCalculator.metersBetween(lat, lon, prevLat, prevLon) >= MIN_LOCATION_CHANGE_METERS
+        ) {
+            locationDirty = true
+        }
         val distance = DistanceCalculator.metersBetween(lat, lon, prefs.safeZoneLat, prefs.safeZoneLong)
         prefs.saveLastLocation(lat, lon)
         TelemetryRepository.update {
@@ -199,6 +232,10 @@ class BackgroundService : Service() {
         decision.sound?.let { audio.play(it) }
         TelemetryRepository.update {
             it.copy(afeState = decision.state, safeZoneStatus = decision.safeZoneStatus)
+        }
+        if (decision.pendingAlertConfirmation) {
+            Log.d(TAG, "out-of-area candidate -> requesting confirmation fix")
+            locationTracker.fetchOnce()
         }
         if (decision.stateChanged) applyAfeState(decision.state)
     }
@@ -252,12 +289,21 @@ class BackgroundService : Service() {
         Log.i(TAG, "FALL confirmed: A=${event.aPeak} G=${event.gPeak} dMax=${event.deltaMax}")
         FallAlertNotifier.show(this)
         val state = TelemetryRepository.state.value
+        val last = prefs.lastLocation()
         val imuNow = TelemetryRepository.latestImu
         val payload = ApiPayloads.fall(
             prefs.userId, prefs.takecareId, imuNow[0], imuNow[1], imuNow[2], 1,
-            state.latitude ?: 0.0, state.longitude ?: 0.0
+            state.latitude ?: last?.first ?: 0.0, state.longitude ?: last?.second ?: 0.0
         )
         scope.launch { AfeApiClient.sendFall(payload) }
+        triggerImmediateLocationSync("fall_detected")
+    }
+
+    private fun triggerImmediateLocationSync(reason: String) {
+        Log.i(TAG, "Immediate location sync triggered: $reason")
+        forceLocationUpload = true
+        locationTracker.fetchOnce()
+        uploadLocationIfNeeded(System.currentTimeMillis())
     }
 
     private fun syncSafeZoneIfDue(force: Boolean) {
@@ -320,7 +366,11 @@ class BackgroundService : Service() {
         TelemetryRepository.update { it.copy(batteryPercent = battery) }
 
         // เผื่อสิทธิ์เพิ่งได้รับ / เซ็นเซอร์ลงทะเบียนไม่สำเร็จรอบก่อน
-        if (vitalsEnabled && !heartRateTracker.isListening) heartRateTracker.start()
+        if (vitalsEnabled) {
+            if (!heartRateTracker.isListening) heartRateTracker.start()
+            skinTracker.onPermissionsUpdated()
+            skinTracker.flushIfDue(force = false, nowMs = now)
+        }
         if (granted(PermissionPlan.FINE_LOCATION)) locationTracker.start()
 
         // ดึงค่า Safe Zone ใหม่จากเซิร์ฟเวอร์อัตโนมัติทุก 60 วินาที
@@ -331,18 +381,8 @@ class BackgroundService : Service() {
         val userId = prefs.userId
         val takecare = prefs.takecareId
 
-        val lat = s.latitude
-        val lon = s.longitude
-        if (lat != null && lon != null &&
-            UploadPolicy.shouldSendLocation(state, s.latResult, true, firstLocationSent, now, lastLocationSentMs)
-        ) {
-            firstLocationSent = true
-            lastLocationSentMs = now
-            val payload = ApiPayloads.location(
-                userId, takecare, s.distanceMeters ?: 0, lat, lon, battery, s.safeZoneStatus
-            )
-            scope.launch { AfeApiClient.sendLocation(payload) }
-        }
+        checkWebLocationRequestIfLoggedIn(userId, takecare)
+        uploadLocationIfNeeded(now)
 
         if (UploadPolicy.shouldSendVitals(state)) {
             s.skinTempC?.let {
@@ -352,6 +392,70 @@ class BackgroundService : Service() {
             s.heartRateBpm?.let {
                 val payload = ApiPayloads.heartRate(userId, takecare, it, s.heartRateStatus)
                 scope.launch { AfeApiClient.sendHeartRate(payload) }
+            }
+        }
+    }
+
+    private fun checkWebLocationRequestIfLoggedIn(userId: String, takecare: String) {
+        if (!prefs.isLoggedIn || userId == "0" || takecare == "0" || isCheckingLocationRequest) return
+        isCheckingLocationRequest = true
+        scope.launch {
+            try {
+                val status = AfeApiClient.checkLocationRequest(userId, takecare)
+                if (onDemandLocationPolicy.shouldTrigger(
+                        status.requested, status.requestedAt, System.currentTimeMillis()
+                    )
+                ) {
+                    triggerImmediateLocationSync("web_view")
+                }
+            } finally {
+                isCheckingLocationRequest = false
+            }
+        }
+    }
+
+    private fun uploadLocationIfNeeded(now: Long) {
+        val s = TelemetryRepository.state.value
+        val state = afe.currentState
+        val userId = prefs.userId
+        val takecare = prefs.takecareId
+        val force = forceLocationUpload
+        val last = if (force) prefs.lastLocation() else null
+        val lat = s.latitude ?: last?.first
+        val lon = s.longitude ?: last?.second
+        val distance = s.distanceMeters ?: if (lat != null && lon != null) {
+            DistanceCalculator.metersBetween(lat, lon, prefs.safeZoneLat, prefs.safeZoneLong)
+        } else {
+            0
+        }
+        val battery = s.batteryPercent ?: 0
+
+        if (lat != null && lon != null && !isSendingLocation &&
+            UploadPolicy.shouldSendLocation(
+                state, s.latResult, true, firstLocationSent, now, lastLocationSentMs,
+                hasNewLocation = locationDirty,
+                forceImmediate = force
+            )
+        ) {
+            isSendingLocation = true
+            val payload = ApiPayloads.location(
+                userId, takecare, distance, lat, lon, battery, s.safeZoneStatus
+            )
+            scope.launch {
+                try {
+                    val code = AfeApiClient.sendLocation(payload)
+                    Log.d(TAG, "location uploaded code=$code force=$force")
+                    if (code in 200..299) {
+                        firstLocationSent = true
+                        lastLocationSentMs = System.currentTimeMillis()
+                        lastSentLat = lat
+                        lastSentLon = lon
+                        locationDirty = false
+                        forceLocationUpload = false
+                    }
+                } finally {
+                    isSendingLocation = false
+                }
             }
         }
     }

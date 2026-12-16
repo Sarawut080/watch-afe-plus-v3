@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.watchsepawv2.data.PreferenceRepository
 import com.example.watchsepawv2.data.TelemetryRepository
+import com.example.watchsepawv2.domain.PermissionPlan
 import com.example.watchsepawv2.domain.SensorValidators
 
 /**
@@ -30,13 +31,23 @@ class HeartRateTracker(
 
     fun start(): Boolean {
         if (listening) return true
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.BODY_SENSORS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return false
+        if (!hasPermission()) return false
         val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE) ?: return false
         listening = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
         Log.i(TAG, "heart rate listening=$listening")
         return listening
+    }
+
+    private fun hasPermission(): Boolean {
+        val granted = buildSet {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.BODY_SENSORS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) add(PermissionPlan.BODY_SENSORS)
+            if (ContextCompat.checkSelfPermission(context, PermissionPlan.READ_HEART_RATE) ==
+                PackageManager.PERMISSION_GRANTED
+            ) add(PermissionPlan.READ_HEART_RATE)
+        }
+        return PermissionPlan.hasHeartRatePermission(granted)
     }
 
     fun stop() {

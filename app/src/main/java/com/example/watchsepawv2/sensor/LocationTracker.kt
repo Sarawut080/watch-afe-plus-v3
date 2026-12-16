@@ -4,101 +4,164 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.watchsepawv2.domain.BestLocationWindow
+import com.example.watchsepawv2.domain.LocationFilter
+import com.example.watchsepawv2.domain.RawLocationSample
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
-import com.google.android.gms.tasks.CancellationTokenSource
+import com.google.android.gms.location.Priority
 
 /**
- * ติดตามพิกัด: ใช้ lastLocation ทันทีเพื่อให้ UI/ระยะทางขึ้นเร็ว
- * จากนั้นขอพิกัดแบบ "acquisition" (ทุก 5 วินาที) จนได้ fix แรก แล้วค่อยใช้ interval ตาม AFE State
+ * ติดตามพิกัดด้วย FusedLocationProviderClient (v21+):
+ * - ตรวจ lastLocation ผ่าน LocationFilter (อายุ <= 2 นาที และแม่น <= 30m) เพื่อ warm-start
+ * - ตอนหาพิกัดแรกหรือ fetchOnce() เปิดโหมด PRIORITY_HIGH_ACCURACY แบบ Best-of-Window 10 วินาที
+ *   (หยุดเร็วทันทีถ้าได้จุดที่แม่น <= 12m)
+ * - ทุกพิกัดผ่าน LocationFilter (ตัดค่าหยาบ > 40m, กันจุดกระโดด, และ 1D Kalman smoothing)
  *
  * เรียกเมธอดจาก Main Thread (callbacks ก็มาที่ Main Looper)
  */
 @SuppressLint("MissingPermission")
-@Suppress("DEPRECATION")
 class LocationTracker(
     private val context: Context,
     private val onLocation: (Double, Double) -> Unit
 ) {
     private val client: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val filter = LocationFilter()
+    private val burstWindow = BestLocationWindow()
 
     private var callback: LocationCallback? = null
+    private var burstCallback: LocationCallback? = null
     private var activeIntervalMs: Long? = null
     private var hasFix = false
     private var requestedIntervalMs: Long? = null
     private var started = false
 
+    private val burstTimeoutRunnable = Runnable { finishBurst() }
+
     private fun hasPermission() =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
-    /** เรียกเมื่อได้รับสิทธิ์ครั้งแรก: ดึง lastLocation ทันที */
+    /** เรียกเมื่อได้รับสิทธิ์ครั้งแรก: ดึง lastLocation เฉพาะจุดที่ยังสดและแม่นพอ */
     fun start() {
         if (started || !hasPermission()) return
         started = true
         client.lastLocation.addOnSuccessListener { loc ->
-            if (loc != null && System.currentTimeMillis() - loc.time <= MAX_LAST_LOCATION_AGE_MS) {
-                markFix(loc.latitude, loc.longitude)
+            if (!started || loc == null) return@addOnSuccessListener
+            val sample = loc.toSample()
+            if (filter.isUsableLastLocation(sample, System.currentTimeMillis())) {
+                deliverFiltered(sample)
             }
         }
         applyUpdates()
     }
 
     /**
-     * @param intervalMs null = ปิด GPS (State 1), มิฉะนั้นขอทุก interval นั้น
-     * ถ้ายังไม่เคยได้ fix จะใช้ acquisition mode ก่อนเสมอ แม้อยู่ State 1
+     * @param intervalMs null = ปิด GPS ต่อเนื่อง (State 1), มิฉะนั้นขอทุก interval นั้น
+     * ถ้ายังไม่เคยได้ fix จะเปิด burst หาพิกัดแม่นยำสูงก่อนเสมอ แม้อยู่ State 1
      */
     fun setInterval(intervalMs: Long?) {
         requestedIntervalMs = intervalMs
         if (started) applyUpdates()
     }
 
-    /** ขอพิกัดครั้งเดียวแบบเงียบ ๆ (เมื่อ LAT ตรวจพบการขยับ) */
+    /** ขอพิกัดแม่นยำสูงแบบ Best-of-Window 10 วินาที (เมื่อ LAT ขยับ หรือรอยืนยันออกนอกเขต) */
     fun fetchOnce() {
         if (!hasPermission()) return
-        val token = CancellationTokenSource()
-        client.getCurrentLocation(LocationRequest.PRIORITY_HIGH_ACCURACY, token.token)
-            .addOnSuccessListener { loc -> loc?.let { markFix(it.latitude, it.longitude) } }
-    }
-
-    private fun markFix(lat: Double, lon: Double) {
-        val first = !hasFix
-        hasFix = true
-        onLocation(lat, lon)
-        if (first) applyUpdates() // ออกจาก acquisition mode
+        startBurst()
     }
 
     private fun applyUpdates() {
         if (!hasPermission()) return
-        val wanted: Long? = when {
-            !hasFix -> ACQUISITION_INTERVAL_MS
-            else -> requestedIntervalMs
+        if (!hasFix) {
+            removeUpdates()
+            startBurst()
+            return
         }
+
+        val wanted = requestedIntervalMs
         if (wanted == activeIntervalMs) return
         removeUpdates()
         if (wanted == null) return
 
-        val request = LocationRequest.create().apply {
-            priority = if (hasFix) LocationRequest.PRIORITY_HIGH_ACCURACY
-            else LocationRequest.PRIORITY_BALANCED_POWER_ACCURACY
-            interval = wanted
-            fastestInterval = wanted
-        }
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, wanted)
+            .setMinUpdateIntervalMillis(wanted)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setWaitForAccurateLocation(true)
+            .build()
+
         val cb = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { markFix(it.latitude, it.longitude) }
+                result.lastLocation?.let { deliverFiltered(it.toSample()) }
             }
         }
         callback = cb
         activeIntervalMs = wanted
         client.requestLocationUpdates(request, cb, Looper.getMainLooper())
         Log.d(TAG, "location updates every ${wanted}ms (fix=$hasFix)")
+    }
+
+    private fun startBurst() {
+        if (burstCallback != null || !hasPermission()) return
+        burstWindow.clear()
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, BURST_INTERVAL_MS)
+            .setMinUpdateIntervalMillis(BURST_MIN_INTERVAL_MS)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setWaitForAccurateLocation(true)
+            .setDurationMillis(BURST_WINDOW_MS)
+            .build()
+
+        val cb = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                val loc = result.lastLocation ?: return
+                val sample = loc.toSample()
+                if (burstWindow.offer(sample)) {
+                    Log.d(TAG, "burst excellent fix acc=${sample.accuracyMeters}m -> early stop")
+                    finishBurst()
+                }
+            }
+        }
+        burstCallback = cb
+        client.requestLocationUpdates(request, cb, Looper.getMainLooper())
+        mainHandler.removeCallbacks(burstTimeoutRunnable)
+        mainHandler.postDelayed(burstTimeoutRunnable, BURST_WINDOW_MS)
+        Log.d(TAG, "high-accuracy burst started (${BURST_WINDOW_MS}ms)")
+    }
+
+    private fun finishBurst() {
+        mainHandler.removeCallbacks(burstTimeoutRunnable)
+        burstCallback?.let { client.removeLocationUpdates(it) }
+        burstCallback = null
+        val best = burstWindow.consumeBest()
+        if (best != null) {
+            deliverFiltered(best)
+        } else {
+            Log.d(TAG, "burst finished without usable fix (acc <= ${LocationFilter.MAX_ACCURACY_METERS}m)")
+        }
+    }
+
+    private fun deliverFiltered(sample: RawLocationSample) {
+        val filtered = filter.process(sample)
+        if (filtered == null) {
+            Log.d(TAG, "dropped location acc=${sample.accuracyMeters}m")
+            return
+        }
+        val first = !hasFix
+        hasFix = true
+        Log.d(TAG, "accepted location acc=${sample.accuracyMeters}m -> filteredAcc=${filtered.accuracyMeters}m")
+        onLocation(filtered.latitude, filtered.longitude)
+        if (first && started) applyUpdates()
     }
 
     private fun removeUpdates() {
@@ -108,13 +171,27 @@ class LocationTracker(
     }
 
     fun stop() {
+        mainHandler.removeCallbacks(burstTimeoutRunnable)
+        burstCallback?.let { client.removeLocationUpdates(it) }
+        burstCallback = null
+        burstWindow.clear()
         removeUpdates()
+        filter.reset()
         started = false
+        hasFix = false
     }
+
+    private fun Location.toSample(): RawLocationSample = RawLocationSample(
+        latitude = latitude,
+        longitude = longitude,
+        accuracyMeters = if (hasAccuracy()) accuracy else Float.MAX_VALUE,
+        timestampMs = if (time > 0L) time else System.currentTimeMillis()
+    )
 
     private companion object {
         const val TAG = "LocationTracker"
-        const val ACQUISITION_INTERVAL_MS = 5_000L
-        const val MAX_LAST_LOCATION_AGE_MS = 5 * 60 * 1000L
+        const val BURST_INTERVAL_MS = 1_500L
+        const val BURST_MIN_INTERVAL_MS = 1_000L
+        const val BURST_WINDOW_MS = 10_000L
     }
 }

@@ -18,6 +18,7 @@ import com.example.watchsepawv2.data.FallSession
 import com.example.watchsepawv2.data.PreferenceRepository
 import com.example.watchsepawv2.data.TelemetryRepository
 import com.example.watchsepawv2.databinding.ActivityHelpBinding
+import com.example.watchsepawv2.service.BackgroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,6 +115,7 @@ class HelpActivity : Activity() {
         )
         // scope ระดับ process: ส่งต่อได้แม้ Activity ถูกปิด
         sendScope.launch { AfeApiClient.sendFall(payload) }
+        BackgroundService.start(this, BackgroundService.ACTION_INCIDENT_LOCATION_SYNC)
     }
 
     override fun onDestroy() {

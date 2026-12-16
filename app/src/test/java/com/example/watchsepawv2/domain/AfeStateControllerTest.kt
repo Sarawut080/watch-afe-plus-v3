@@ -57,6 +57,41 @@ class AfeStateControllerTest {
         assertThat(c.evaluate(20.0, r1, r2).stateChanged).isFalse()
         assertThat(c.evaluate(300.0, r1, r2).stateChanged).isTrue()
     }
+
+    @Test
+    fun `requires 2 consecutive out-of-area readings when confirmation is enabled`() {
+        val c = AfeStateController(outOfAreaConfirmCount = 2)
+        c.evaluate(50.0, r1, r2)
+
+        val first = c.evaluate(600.0, r1, r2)
+        assertThat(first.state).isEqualTo(AfeControlState.STATE_2_TRACKING)
+        assertThat(first.safeZoneStatus).isNotEqualTo(SafeZoneStatus.OUT_OF_AREA)
+        assertThat(first.sound).isNotEqualTo(AlertSound.SAFE_ZONE_OUT)
+        assertThat(first.pendingAlertConfirmation).isTrue()
+
+        val second = c.evaluate(620.0, r1, r2)
+        assertThat(second.state).isEqualTo(AfeControlState.STATE_3_ALERT)
+        assertThat(second.safeZoneStatus).isEqualTo(SafeZoneStatus.OUT_OF_AREA)
+        assertThat(second.sound).isEqualTo(AlertSound.SAFE_ZONE_OUT)
+        assertThat(second.pendingAlertConfirmation).isFalse()
+    }
+
+    @Test
+    fun `resets out-of-area confirmation counter if next reading returns inside`() {
+        val c = AfeStateController(outOfAreaConfirmCount = 2)
+        c.evaluate(50.0, r1, r2)
+
+        val spike = c.evaluate(600.0, r1, r2)
+        assertThat(spike.pendingAlertConfirmation).isTrue()
+
+        val backInside = c.evaluate(80.0, r1, r2)
+        assertThat(backInside.state).isEqualTo(AfeControlState.STATE_1_HOME)
+        assertThat(backInside.pendingAlertConfirmation).isFalse()
+
+        val anotherSpike = c.evaluate(610.0, r1, r2)
+        assertThat(anotherSpike.state).isEqualTo(AfeControlState.STATE_2_TRACKING)
+        assertThat(anotherSpike.pendingAlertConfirmation).isTrue()
+    }
 }
 
 class LatTriggerBufferTest {

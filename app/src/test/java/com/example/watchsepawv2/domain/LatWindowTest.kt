@@ -128,6 +128,25 @@ class ServicePoliciesTest {
     }
 
     @Test
+    fun `new location sends immediately in home and tracking states`() {
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_1_HOME, 0, true, true, 1_000L, 0L, hasNewLocation = true
+            )
+        ).isTrue()
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_2_TRACKING, 0, true, true, 10_000L, 5_000L, hasNewLocation = true
+            )
+        ).isTrue()
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_2_TRACKING, 0, true, true, 10_000L, 5_000L, hasNewLocation = false
+            )
+        ).isFalse()
+    }
+
+    @Test
     fun `permission plan on API 33 asks foreground then background steps`() {
         val steps = PermissionPlan.steps(33, emptySet())
         assertThat(steps).hasSize(3)
@@ -154,5 +173,37 @@ class ServicePoliciesTest {
         assertThat(PermissionPlan.steps(33, granted)).isEmpty()
         assertThat(PermissionPlan.canStartService(granted)).isTrue()
         assertThat(PermissionPlan.canStartService(setOf(PermissionPlan.FINE_LOCATION))).isFalse()
+    }
+
+    @Test
+    fun `forceImmediate sends location in home and tracking states only when location exists`() {
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_1_HOME, 0, hasLocation = true, firstLocationSent = true,
+                nowMs = 1_000L, lastSentMs = 0L, forceImmediate = true
+            )
+        ).isTrue()
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_2_TRACKING, 0, hasLocation = true, firstLocationSent = true,
+                nowMs = 10_000L, lastSentMs = 5_000L, forceImmediate = true
+            )
+        ).isTrue()
+        assertThat(
+            UploadPolicy.shouldSendLocation(
+                AfeControlState.STATE_1_HOME, 0, hasLocation = false, firstLocationSent = true,
+                nowMs = 1_000L, lastSentMs = 0L, forceImmediate = true
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `on-demand location policy enforces cooldown and deduplicates requestedAt`() {
+        val policy = OnDemandLocationPolicy(cooldownMs = 15_000L)
+        assertThat(policy.shouldTrigger(requested = false, requestedAt = 100L, nowMs = 1_000L)).isFalse()
+        assertThat(policy.shouldTrigger(requested = true, requestedAt = 100L, nowMs = 1_000L)).isTrue()
+        assertThat(policy.shouldTrigger(requested = true, requestedAt = 100L, nowMs = 20_000L)).isFalse()
+        assertThat(policy.shouldTrigger(requested = true, requestedAt = 200L, nowMs = 10_000L)).isFalse()
+        assertThat(policy.shouldTrigger(requested = true, requestedAt = 200L, nowMs = 16_000L)).isTrue()
     }
 }

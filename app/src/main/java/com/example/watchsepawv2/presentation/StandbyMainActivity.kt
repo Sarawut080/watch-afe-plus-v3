@@ -67,13 +67,18 @@ class StandbyMainActivity : FragmentActivity(), AmbientModeSupport.AmbientCallba
 
     override fun onStart() {
         super.onStart()
-        // ดึงค่า Safe Zone ล่าสุดจากเซิร์ฟเวอร์ทันทีที่เปิดแอป (มี cooldown 15 วินาทีใน Service)
-        startOrNotifyService(BackgroundService.ACTION_SYNC_CONFIG)
+        // แจ้ง Service ว่าหน้าแอปเปิดอยู่ (เร่งวัดอุณหภูมิครั้งแรก/flush batch + ซิงก์ Safe Zone)
+        startOrNotifyService(BackgroundService.ACTION_UI_FOREGROUND)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 TelemetryRepository.state.collect { render(it) }
             }
         }
+    }
+
+    override fun onStop() {
+        startOrNotifyService(BackgroundService.ACTION_UI_BACKGROUND)
+        super.onStop()
     }
 
     @SuppressLint("SetTextI18n")
@@ -109,7 +114,7 @@ class StandbyMainActivity : FragmentActivity(), AmbientModeSupport.AmbientCallba
     }
 
     private fun startOrNotifyService(action: String?) {
-        if (PermissionPlan.canStartService(grantedPermissions())) {
+        if (prefs.isLoggedIn && PermissionPlan.canStartService(grantedPermissions())) {
             BackgroundService.start(this, action)
         }
     }
@@ -121,6 +126,7 @@ class StandbyMainActivity : FragmentActivity(), AmbientModeSupport.AmbientCallba
             Toast.makeText(this, "ยังไม่ได้เข้าสู่ระบบ", Toast.LENGTH_SHORT).show()
             return
         }
+        startOrNotifyService(BackgroundService.ACTION_INCIDENT_LOCATION_SYNC)
         lifecycleScope.launch {
             val code = AfeApiClient.requestSos(uId)
             val msg = if (code == 200) "แจ้งขอความช่วยเหลือสำเร็จ" else "แจ้งขอความช่วยเหลือไม่สำเร็จ ($code)"

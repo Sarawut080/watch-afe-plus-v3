@@ -70,7 +70,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.7.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.1")
     implementation("androidx.wear:wear:1.2.0")
-    implementation("com.google.android.gms:play-services-location:18.0.0")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("androidx.health:health-services-client:1.0.0-beta01")
     implementation("com.google.guava:guava:31.1-android")
     implementation("com.squareup.okhttp3:okhttp:4.10.0")

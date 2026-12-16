@@ -7,34 +7,58 @@ data class AfeDecision(
     val safeZoneStatus: Int,
     val safeZoneChanged: Boolean,
     /** เสียงที่ควรเล่น (null = ไม่ต้องเล่น) */
-    val sound: AlertSound?
+    val sound: AlertSound?,
+    /** true เมื่อเจอพิกัดนอก r2 แต่ยังไม่ครบจำนวนครั้งยืนยัน */
+    val pendingAlertConfirmation: Boolean = false
 )
 
 /**
  * ควบคุม 3-State และสถานะเขตปลอดภัยจากระยะทาง GPS ล้วน ๆ
  * (การขยับตัว LAT ไม่เปลี่ยน State แค่กระตุ้นให้เช็ค GPS)
  */
-class AfeStateController {
+class AfeStateController(
+    private val outOfAreaConfirmCount: Int = 1
+) {
     var currentState: AfeControlState? = null
         private set
     var safeZoneStatus: Int = SafeZoneStatus.INSIDE_HOME
         private set
+    private var consecutiveOutOfArea = 0
 
     fun evaluate(distanceMeters: Double?, r1: Double, r2: Double): AfeDecision {
         var sound: AlertSound? = null
         var zoneChanged = false
-        if (distanceMeters != null) {
-            val newStatus = zoneFor(distanceMeters, r1, r2)
+        var pendingConfirm = false
+
+        val effectiveDistance: Double? = when {
+            distanceMeters == null -> null
+            distanceMeters > r2 -> {
+                consecutiveOutOfArea = (consecutiveOutOfArea + 1).coerceAtMost(outOfAreaConfirmCount)
+                if (consecutiveOutOfArea < outOfAreaConfirmCount && currentState != AfeControlState.STATE_3_ALERT) {
+                    pendingConfirm = true
+                    r2 // คงสถานะสูงสุดแค่ STATE_2_TRACKING จนกว่าจะยืนยันครบ
+                } else {
+                    distanceMeters
+                }
+            }
+            else -> {
+                consecutiveOutOfArea = 0
+                distanceMeters
+            }
+        }
+
+        if (effectiveDistance != null) {
+            val newStatus = zoneFor(effectiveDistance, r1, r2)
             if (newStatus != safeZoneStatus) {
                 sound = soundFor(previous = safeZoneStatus, next = newStatus)
                 safeZoneStatus = newStatus
                 zoneChanged = true
             }
         }
-        val next = stateFor(distanceMeters, r1, r2)
+        val next = stateFor(effectiveDistance, r1, r2)
         val changed = next != currentState
         currentState = next
-        return AfeDecision(next, changed, safeZoneStatus, zoneChanged, sound)
+        return AfeDecision(next, changed, safeZoneStatus, zoneChanged, sound, pendingConfirm)
     }
 
     companion object {

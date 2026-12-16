@@ -17,6 +17,11 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+data class LocationRequestStatus(
+    val requested: Boolean,
+    val requestedAt: Long? = null
+)
+
 /**
  * Client เดียวของทั้งแอป (แชร์ OkHttpClient/ConnectionPool/Dispatcher ตัวเดียว
  * แทนการ `OkHttpClient()` ใหม่ทุกครั้งซึ่งทำให้เธรดและ socket รั่ว)
@@ -38,6 +43,23 @@ object AfeApiClient {
     suspend fun sendHeartRate(payload: JSONObject): Int = putEncrypted("api/sentHeartRate", payload)
     suspend fun sendTemperature(payload: JSONObject): Int = putEncrypted("api/sentTemperature", payload)
     suspend fun sendLocation(payload: JSONObject): Int = putEncrypted("api/sentlocation", payload)
+
+    /** ตรวจสอบว่าฝั่งเว็บแอปกำลังเปิดดูพิกัดอยู่หรือไม่ */
+    suspend fun checkLocationRequest(userId: String, takecareId: String): LocationRequestStatus {
+        val url = ApiConfig.url("api/watch/location-request").toHttpUrl().newBuilder()
+            .addQueryParameter("uId", userId)
+            .addQueryParameter("takecare_id", takecareId)
+            .build()
+        return try {
+            val text = executeForBody(Request.Builder().url(url).get().build())
+            val json = JSONObject(text)
+            val requested = json.optBoolean("requested", false)
+            val requestedAt = if (json.isNull("requestedAt")) null else json.optLong("requestedAt")
+            LocationRequestStatus(requested = requested, requestedAt = requestedAt)
+        } catch (_: Exception) {
+            LocationRequestStatus(requested = false, requestedAt = null)
+        }
+    }
 
     /** SOS ใช้ POST แบบไม่เข้ารหัส ตามที่ backend เดิมกำหนด */
     suspend fun requestSos(userId: String): Int {
